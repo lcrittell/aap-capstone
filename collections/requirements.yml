@@ -1,0 +1,6 @@
+---
+# Collections the playbooks use. The controller installs these automatically
+# when it syncs the Project (they are also included in the default execution environment).
+collections:
+  - name: ansible.posix
+  - name: ansible.windows

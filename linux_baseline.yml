@@ -1,0 +1,10 @@
+---
+# Playbook 1: Standard build for RHEL 9 servers
+# Target: the "linux" group in the AAP Lab inventory (node1.lab.local)
+- name: Apply the RHEL 9 server baseline
+  hosts: linux
+  become: true          # tasks need root; the "Linux SSH" credential escalates with sudo
+  gather_facts: true    # facts (hostname, OS version) feed the templates
+
+  roles:
+    - linux_baseline

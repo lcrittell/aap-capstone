@@ -1,0 +1,10 @@
+---
+# Playbook 2: Standard build for Windows Server 2022
+# Target: the "windows" group in the AAP Lab inventory (win1.lab.local)
+# Connection: WinRM over HTTPS (5986), set in the windows group variables
+- name: Apply the Windows Server baseline
+  hosts: windows
+  gather_facts: true
+
+  roles:
+    - windows_baseline

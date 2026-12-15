@@ -1,0 +1,22 @@
+---
+# Default values for the linux_baseline role. Override them in the job template's
+# "Extra variables" or in inventory variables without touching the tasks.
+linux_baseline_packages:
+  - httpd
+  - firewalld
+  - chrony
+  - vim-enhanced
+
+linux_baseline_services:
+  - firewalld
+  - chronyd
+  - httpd
+
+linux_baseline_group: automation
+linux_baseline_user: labadmin
+
+linux_baseline_firewall_services:
+  - http
+
+linux_baseline_org_name: "Capstone Lab"
+linux_baseline_version: "1.0"

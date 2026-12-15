@@ -1,0 +1,110 @@
+---
+# Playbook 3: Post-run validation
+# Proves each baseline did what it was meant to. Any failed check fails the job,
+# so a green job means every check below passed. This playbook changes nothing.
+
+- name: Validate the RHEL baseline
+  hosts: linux
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Collect service states
+      ansible.builtin.service_facts:
+
+    - name: Check that the baseline services are running
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['httpd.service'].state == 'running'
+          - ansible_facts.services['firewalld.service'].state == 'running'
+          - ansible_facts.services['chronyd.service'].state == 'running'
+        success_msg: "httpd, firewalld and chronyd are running"
+        fail_msg: "One or more baseline services are not running"
+
+    - name: Look up the lab admin user
+      ansible.builtin.getent:
+        database: passwd
+        key: labadmin
+
+    - name: Check that http is open in the firewall
+      ansible.builtin.command: firewall-cmd --list-services
+      register: fw_services
+      changed_when: false
+
+    - name: Assert the firewall allows http
+      ansible.builtin.assert:
+        that: "'http' in fw_services.stdout.split()"
+        success_msg: "firewalld allows http"
+        fail_msg: "http is not allowed in firewalld"
+
+    - name: Request the status page across the network (from the controller)
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host | default(inventory_hostname) }}/"
+        return_content: true
+        status_code: 200
+      delegate_to: localhost
+      become: false
+      register: linux_page
+
+    - name: Check the page shows the baseline marker
+      ansible.builtin.assert:
+        that: "'BASELINE-APPLIED' in linux_page.content"
+        success_msg: "Web page served over the network with the baseline marker"
+        fail_msg: "Web page did not contain the baseline marker"
+
+- name: Validate the Windows baseline
+  hosts: windows
+  gather_facts: false
+
+  tasks:
+    - name: Get the IIS service state
+      ansible.windows.win_service_info:
+        name: W3SVC
+      register: iis_service
+
+    - name: Check that IIS is running and set to start automatically
+      ansible.builtin.assert:
+        that:
+          - iis_service.services[0].state == 'started'
+          - iis_service.services[0].start_mode == 'auto'
+        success_msg: "IIS (W3SVC) is running and set to Automatic"
+        fail_msg: "IIS is not running or not set to Automatic"
+
+    - name: Read the baseline registry value
+      ansible.windows.win_reg_stat:
+        path: HKLM:\SOFTWARE\AnsibleLab
+        name: BaselineVersion
+      register: reg_value
+
+    - name: Check the registry value exists
+      ansible.builtin.assert:
+        that:
+          - reg_value.exists
+          - reg_value.value == '1.0'
+        success_msg: "Registry BaselineVersion = {{ reg_value.value | default('missing') }}"
+        fail_msg: "Baseline registry value missing or wrong"
+
+    - name: Check the automation folder exists
+      ansible.windows.win_stat:
+        path: 'C:\Automation'
+      register: auto_folder
+
+    - name: Assert the folder exists
+      ansible.builtin.assert:
+        that: auto_folder.stat.exists and auto_folder.stat.isdir
+        success_msg: "C:\\Automation exists"
+        fail_msg: "C:\\Automation is missing"
+
+    - name: Request the status page across the network (from the controller)
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host | default(inventory_hostname) }}/"
+        return_content: true
+        status_code: 200
+      delegate_to: localhost
+      register: win_page
+
+    - name: Check the page shows the baseline marker
+      ansible.builtin.assert:
+        that: "'BASELINE-APPLIED' in win_page.content"
+        success_msg: "IIS page served over the network with the baseline marker"
+        fail_msg: "IIS page did not contain the baseline marker"

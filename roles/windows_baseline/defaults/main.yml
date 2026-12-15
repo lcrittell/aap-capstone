@@ -1,0 +1,12 @@
+---
+# Default values for the windows_baseline role.
+windows_baseline_features:
+  - Web-Server
+  - Web-Mgmt-Console
+
+windows_baseline_folder: 'C:\Automation'
+windows_baseline_group: 'Automation Operators'
+windows_baseline_reg_key: 'HKLM:\SOFTWARE\AnsibleLab'
+
+windows_baseline_org_name: "Capstone Lab"
+windows_baseline_version: "1.0"

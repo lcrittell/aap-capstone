@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html>
+<head><title>{{ ansible_facts['hostname'] }} - Ansible baseline</title></head>
+<body style="font-family: sans-serif; margin: 40px;">
+  <h1>{{ ansible_facts['hostname'] }}</h1>
+  <p>Configured by Ansible Automation Platform over WinRM</p>
+  <ul>
+    <li>Organization: {{ windows_baseline_org_name }}</li>
+    <li>Baseline version: {{ windows_baseline_version }}</li>
+    <li>OS: {{ ansible_facts['os_name'] }}</li>
+    <li>Managed group: {{ windows_baseline_group }}</li>
+  </ul>
+  <!-- marker used by validate.yml -->
+  <p id="status">BASELINE-APPLIED</p>
+</body>
+</html>

@@ -1,0 +1,49 @@
+---
+# Windows modules (ansible.windows.*) run PowerShell on the node over WinRM.
+# No agent is installed on the server.
+
+- name: Install IIS and its management console
+  ansible.windows.win_feature:
+    name: "{{ windows_baseline_features }}"
+    state: present
+  register: windows_baseline_iis_install
+
+- name: Reboot if the feature install requires it
+  ansible.windows.win_reboot:
+  when: windows_baseline_iis_install.reboot_required
+
+- name: Make sure the IIS service is running and starts automatically
+  ansible.windows.win_service:
+    name: W3SVC
+    start_mode: auto
+    state: started
+
+- name: Create the automation working folder
+  ansible.windows.win_file:
+    path: "{{ windows_baseline_folder }}"
+    state: directory
+
+- name: Create the Automation Operators local group
+  ansible.windows.win_group:
+    name: "{{ windows_baseline_group }}"
+    description: "Created by Ansible"
+    state: present
+
+- name: Record the baseline version in the registry
+  ansible.windows.win_regedit:
+    path: "{{ windows_baseline_reg_key }}"
+    name: BaselineVersion
+    data: "{{ windows_baseline_version }}"
+    type: string
+
+- name: Record who manages this server in the registry
+  ansible.windows.win_regedit:
+    path: "{{ windows_baseline_reg_key }}"
+    name: ManagedBy
+    data: Ansible Automation Platform
+    type: string
+
+- name: Publish the server status page
+  ansible.windows.win_template:
+    src: index.html.j2
+    dest: 'C:\inetpub\wwwroot\index.html'

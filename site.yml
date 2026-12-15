@@ -1,0 +1,11 @@
+---
+# Runs everything in order: both baselines, then validation.
+# Use this for a single end-to-end demo job.
+- name: Linux baseline
+  ansible.builtin.import_playbook: linux_baseline.yml
+
+- name: Windows baseline
+  ansible.builtin.import_playbook: windows_baseline.yml
+
+- name: Validation
+  ansible.builtin.import_playbook: validate.yml

@@ -1,0 +1,61 @@
+---
+# Each task describes an end state, not an action. A second run changes nothing
+# (changed=0), which is how idempotency is shown.
+
+- name: Install the baseline packages
+  ansible.builtin.dnf:
+    name: "{{ linux_baseline_packages }}"
+    state: present
+
+- name: Start and enable the baseline services
+  ansible.builtin.service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop: "{{ linux_baseline_services }}"
+
+- name: Allow web traffic through the host firewall
+  ansible.posix.firewalld:
+    service: "{{ item }}"
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ linux_baseline_firewall_services }}"
+
+- name: Create the automation group
+  ansible.builtin.group:
+    name: "{{ linux_baseline_group }}"
+    state: present
+
+- name: Create the lab admin user in the automation group
+  ansible.builtin.user:
+    name: "{{ linux_baseline_user }}"
+    groups: "{{ linux_baseline_group }}"
+    append: true
+    shell: /bin/bash
+    comment: "Created by Ansible"
+    state: present
+
+- name: Hide the Apache version in HTTP headers (hardening)
+  ansible.builtin.lineinfile:
+    path: /etc/httpd/conf/httpd.conf
+    regexp: '^ServerTokens'
+    line: 'ServerTokens Prod'
+    validate: 'httpd -t -f %s'
+  notify: Restart httpd     # handler runs only if this line actually changed
+
+- name: Set the login banner
+  ansible.builtin.template:
+    src: motd.j2
+    dest: /etc/motd
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Publish the server status page
+  ansible.builtin.template:
+    src: index.html.j2
+    dest: /var/www/html/index.html
+    owner: root
+    group: root
+    mode: "0644"

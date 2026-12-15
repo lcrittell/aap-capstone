@@ -1,0 +1,6 @@
+---
+# Handlers run once at the end of the play, and only when a task notifies them.
+- name: Restart httpd
+  ansible.builtin.service:
+    name: httpd
+    state: restarted
