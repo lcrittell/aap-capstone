@@ -48,6 +48,9 @@ aap-capstone/
 ├── windows_baseline.yml      # Playbook 2: Windows baseline    (hosts: windows)
 ├── validate.yml              # Playbook 3: post-run checks, two plays (linux, windows)
 ├── site.yml                  # all three in order, for command-line use only (see note)
+├── .ansible-lint-ignore      # one intentional exception (strategy: free in validate.yml)
+├── vars/
+│   └── secrets.yml           # ENCRYPTED with ansible-vault (lab admin password)
 ├── collections/
 │   └── requirements.yml      # ansible.posix, ansible.windows
 └── roles/
@@ -58,15 +61,15 @@ aap-capstone/
     │   └── templates/        # motd.j2, index.html.j2 (Jinja2)
     └── windows_baseline/
         ├── defaults/main.yml # variables (windows_baseline_*)
-        ├── tasks/main.yml    # IIS, service, folder, local group, registry, page
+        ├── tasks/main.yml    # IIS (async, block/rescue), service, folder, group, admin user, registry, page
         └── templates/        # index.html.j2
 ```
 
 | Playbook | Does | Demonstrates |
 |---|---|---|
 | linux_baseline | Installs httpd/firewalld/chrony/vim; starts + enables services; opens http in firewalld; creates `automation` group + `labadmin` user; sets `ServerTokens Prod`; deploys login banner + status page | Modules, loops, variables, facts, templates, handlers, `become` |
-| windows_baseline | Installs IIS; sets W3SVC to Automatic; creates `C:\Automation`, `Automation Operators` group, registry values under `HKLM:\SOFTWARE\AnsibleLab` (incl. `LastRunStatus`); deploys status page | WinRM, `ansible.windows` modules, `register` + `when` (conditional reboot), **error handling with `block` / `rescue` / `always`** |
-| validate | Reads expected values from each role's defaults with a **`lookup`**, then asserts services, user, firewall, registry (version + `LastRunStatus`), folder; fetches each status page **from the controller** and checks the marker and version. Changes nothing. | `lookup('ansible.builtin.file')` + `from_yaml`, `assert`, `loop`, `uri`, `service_facts`, `delegate_to` |
+| windows_baseline | Installs IIS; sets W3SVC to Automatic; creates `C:\Automation`, `Automation Operators` group, `labadmin` user (password from Vault), registry values under `HKLM:\SOFTWARE\AnsibleLab` (incl. `LastRunStatus`); deploys status page | WinRM, `ansible.windows` modules, `register` + `when` (conditional reboot), **error handling with `block` / `rescue` / `always`**, **async** install, **Ansible Vault** secret, `no_log` |
+| validate | Reads expected values from each role's defaults with a **`lookup`**, then asserts services, users (Linux and Windows), firewall, registry (version + `LastRunStatus`), folder; fetches each status page **from the controller** and checks the marker and version. Changes nothing. | `lookup('ansible.builtin.file')` + `from_yaml`, **`strategy: free`**, `assert`, `loop`, `uri`, `service_facts`, `delegate_to` |
 
 ### Error handling (windows_baseline)
 
@@ -84,6 +87,36 @@ Each validation play loads its role's `defaults/main.yml` with
 (version, services, user, folder, registry key) are never hard-coded, so changing a role default
 automatically changes what validation checks.
 
+### Asynchronous actions (windows_baseline)
+
+The IIS install uses `async: 900` and `poll: 15`: it may run up to 15 minutes, and Ansible checks
+on it every 15 seconds. The install runs as a background job on win1, so a long install isn't
+tied to one open WinRM connection.
+
+### Strategy (validate)
+
+Both validation plays use `strategy: free`: each host works through its checks independently,
+instead of the default `linear` strategy (all hosts finish a task before any starts the next).
+Validation checks are independent per host, so no host waits on a slow one. With one host per
+group the effect isn't visible yet; it matters as groups grow. `ansible-lint` warns about `free`
+because `run_once` tasks behave differently under it. validate.yml has none, so the warning is
+recorded as intentional in `.ansible-lint-ignore`.
+
+### Ansible Vault (windows_baseline)
+
+`vars/secrets.yml` holds the Windows `labadmin` password and is encrypted with `ansible-vault`.
+`windows_baseline.yml` loads it with `vars_files`; AAP decrypts it at runtime with a **Vault**
+credential. The task uses `no_log: true` and `update_password: on_create`, so the password never
+appears in job output and reruns stay idempotent.
+
+On the controller (vault password required for each):
+
+```bash
+ansible-vault view  vars/secrets.yml    # show the contents
+ansible-vault edit  vars/secrets.yml    # change the admin password
+ansible-vault rekey vars/secrets.yml    # change the vault password (then update the AAP credential)
+```
+
 ### Course topics covered
 
 | Course topic | Where |
@@ -95,7 +128,9 @@ automatically changes what validation checks.
 | Jinja2 templating | Status pages and MOTD from `ansible_facts` and role variables |
 | Error handling | `block` / `rescue` / `always` in windows_baseline; `assert` + `fail_msg` in validate |
 | Lookups | `lookup('ansible.builtin.file')` in validate |
-| Vault | AAP's encrypted credentials replace vault-encrypted files; no secrets in the repo |
+| Asynchronous actions | `async` / `poll` on the IIS install |
+| Strategy | `strategy: free` on both validation plays |
+| Vault | `vars/secrets.yml` encrypted with ansible-vault, decrypted by an AAP Vault credential; `no_log` |
 
 Quality checks: passes `ansible-playbook --syntax-check` and `ansible-lint` (production profile).
 All tasks use fully qualified module names and describe end states, so reruns are idempotent.
@@ -110,6 +145,10 @@ All tasks use fully qualified module names and describe end states, so reruns ar
 |---|---|---|
 | Linux SSH | Machine | User `ec2-user`, controller's private key (`~/.ssh/id_rsa`), privilege escalation `sudo` |
 | Windows WinRM | Machine | User `ansible` (local admin on win1), password |
+| Capstone Vault | Vault | Vault password for `vars/secrets.yml` (Vault identifier blank) |
+
+A template can hold one credential **per type**, so 02 can carry both *Windows WinRM* (Machine)
+and *Capstone Vault* (Vault).
 
 ### Inventory: `AAP Lab`
 
@@ -134,7 +173,7 @@ type *Machine*. Validation is therefore split into two templates, using **Limit*
 | Name | Playbook | Credential | Limit |
 |---|---|---|---|
 | 01 - Linux Baseline | linux_baseline.yml | Linux SSH | — |
-| 02 - Windows Baseline | windows_baseline.yml | Windows WinRM | — |
+| 02 - Windows Baseline | windows_baseline.yml | Windows WinRM **+ Capstone Vault** | — |
 | 03a - Validate Linux | validate.yml | Linux SSH | `linux` |
 | 03b - Validate Windows | validate.yml | Windows WinRM | `windows` |
 
@@ -171,6 +210,9 @@ then open the **Visualizer** to add the nodes. Each job template keeps its own c
 | 8 | Error handling: launch 02 with Extra variables `windows_baseline_features: ["Not-A-Real-Feature"]` | Install step fails, **rescue** runs, job fails with "IIS setup failed at step 'Install IIS...'"; **always** message still prints; recap shows `rescued=1` | Red job output |
 | 9 | Run 03b | Fails: LastRunStatus = `FAILED at: Install IIS and its management console` | Red job |
 | 10 | Run 02 normally, then 03b | `LastRunStatus` back to `SUCCESS`; 03b green | Both jobs |
+
+| 11 | Show Vault: open `vars/secrets.yml` on GitHub, then the 02 job output | File is unreadable ciphertext; the admin-user task output shows only *"censored due to no_log"* | Both |
+| 12 | RDP into win1 as `labadmin` with the vaulted password | Login works | Desktop |
 
 For step 8, tick **Prompt on launch** next to *Variables* (Extra variables) on template 02.
 
@@ -214,6 +256,8 @@ Stopped VMs only bill for disks (~250 GB, roughly $20/month).
 | win1 timeout | Security group or Windows Firewall blocking 5986 |
 | Validate `uri` step times out | Security group not allowing port 80 between the VMs |
 | 503 "no healthy upstream" in the UI | Gateway can't reach a component: AAP still starting, or a blocked port between VMs |
+| `Attempting to decrypt but no vault secrets found` | Template 02 is missing the **Capstone Vault** credential |
+| `Decryption failed` | Vault credential password doesn't match the one used to encrypt `vars/secrets.yml` |
 | Need more detail | Job template → Verbosity **3 (Debug)**, relaunch |
 
 **Logs**

@@ -1,0 +1,2 @@
+# strategy: free is intentional in validate.yml (it has no run_once tasks)
+validate.yml run-once[play]

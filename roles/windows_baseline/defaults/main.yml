@@ -8,5 +8,9 @@ windows_baseline_folder: 'C:\Automation'
 windows_baseline_group: 'Automation Operators'
 windows_baseline_reg_key: 'HKLM:\SOFTWARE\AnsibleLab'
 
+windows_baseline_admin_user: labadmin
+# windows_baseline_admin_password is NOT set here. It comes from the
+# vault-encrypted vars/secrets.yml (loaded by windows_baseline.yml).
+
 windows_baseline_org_name: "Capstone Lab"
 windows_baseline_version: "1.0"

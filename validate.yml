@@ -12,6 +12,11 @@
   hosts: linux
   become: true
   gather_facts: false
+  # Strategy: "free" lets each host run through its checks as fast as it can,
+  # instead of the default "linear" (every host finishes a task before any host
+  # starts the next one). Validation reads independent facts per host, so no host
+  # should wait on a slow one. Visible once a group has more than one host.
+  strategy: free
   vars:
     expected: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/roles/linux_baseline/defaults/main.yml') | from_yaml }}"
 
@@ -71,6 +76,7 @@
 - name: Validate the Windows baseline
   hosts: windows
   gather_facts: false
+  strategy: free   # see the note on the RHEL play above
   vars:
     expected: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/roles/windows_baseline/defaults/main.yml') | from_yaml }}"
 
@@ -120,6 +126,20 @@
           Registry check failed: BaselineVersion = {{ reg_version.value | default('missing') }}
           (expected {{ expected.windows_baseline_version }}),
           LastRunStatus = {{ reg_status.value | default('missing') }}
+
+    - name: Look up the lab admin account
+      ansible.windows.win_user:
+        name: "{{ expected.windows_baseline_admin_user }}"
+        state: query
+      register: admin_user
+
+    - name: Check the account exists and is in the Automation Operators group
+      ansible.builtin.assert:
+        that:
+          - admin_user.state == 'present'
+          - expected.windows_baseline_group in (admin_user.groups | map(attribute='name') | list)
+        success_msg: "{{ expected.windows_baseline_admin_user }} exists and is in {{ expected.windows_baseline_group }}"
+        fail_msg: "{{ expected.windows_baseline_admin_user }} is missing or not in {{ expected.windows_baseline_group }}"
 
     - name: Check the automation folder exists
       ansible.windows.win_stat:

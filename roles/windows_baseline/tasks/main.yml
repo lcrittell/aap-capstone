@@ -11,10 +11,16 @@
 # ---------------------------------------------------------------------------
 - name: Install and start IIS (with error handling)
   block:
+    # Asynchronous action: the feature install can take several minutes.
+    # async = maximum seconds the task may run; poll = how often (seconds)
+    # Ansible checks on it. The job runs in the background on the node, so a
+    # long install isn't tied to one open WinRM connection.
     - name: Install IIS and its management console
       ansible.windows.win_feature:
         name: "{{ windows_baseline_features }}"
         state: present
+      async: 900
+      poll: 15
       register: windows_baseline_iis_install
 
     - name: Reboot if the feature install requires it
@@ -57,6 +63,22 @@
     name: "{{ windows_baseline_group }}"
     description: "Created by Ansible"
     state: present
+
+# Ansible Vault: windows_baseline_admin_password comes from vars/secrets.yml,
+# which is encrypted with ansible-vault. AAP decrypts it at runtime using the
+# "Capstone Vault" credential; the password never appears in Git or job output.
+- name: Create the local lab admin account
+  ansible.windows.win_user:
+    name: "{{ windows_baseline_admin_user }}"
+    password: "{{ windows_baseline_admin_password }}"
+    update_password: on_create     # set once; reruns don't reset it (stays idempotent)
+    password_never_expires: true
+    groups:
+      - "{{ windows_baseline_group }}"
+    groups_action: add
+    description: "Created by Ansible"
+    state: present
+  no_log: true                     # keep the password out of the job output
 
 - name: Record the baseline version in the registry
   ansible.windows.win_regedit:
