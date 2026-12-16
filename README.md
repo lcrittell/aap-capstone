@@ -1,91 +1,200 @@
 # AAP Capstone: Server Baseline Automation
-
-Applies a standard build to RHEL 9 and Windows Server 2022 servers from one
-Ansible Automation Platform 2.7 controller, then validates the result.
-
-## What's here
-
+ 
+Applies a standard build to a RHEL 9 server and a Windows Server 2022 server from one
+Red Hat Ansible Automation Platform (AAP) 2.7 controller, then validates the result.
+Runs as an AAP workflow: both baselines in parallel, each followed by its own validation.
+ 
+---
+ 
+## Lab environment
+ 
+Five VMs on AWS EC2 (us-east-2), one VPC, all sharing one internal security group.
+ 
+| VM | Private IP | Instance | Role |
+|---|---|---|---|
+| controller.lab.local | 172.31.45.195 | m7i-flex.xlarge (16 GB) | Platform gateway (web UI, login) + automation controller (runs jobs) + Redis |
+| hub.lab.local | 172.31.40.102 | m7i-flex.xlarge (16 GB) | Private automation hub + metrics service |
+| db.lab.local | 172.31.46.202 | m7i-flex.xlarge (16 GB) | PostgreSQL for every AAP component (installer-managed) |
+| node1.lab.local | 172.31.10.27 | t3.small | Managed node, RHEL 9 |
+| win1.lab.local | 172.31.41.81 | c7i-flex.large | Managed node, Windows Server 2022 |
+ 
+- **AAP 2.7, containerized install** (Podman). 2.7 removed the RPM installer, and its
+  preflight check requires 16 GB RAM on every platform VM.
+- **Control plane:** controller, hub, db. **Managed nodes:** node1, win1.
+- Event-Driven Ansible not installed (not needed for this project).
+ 
+### Network and communication
+ 
+| From → To | Port | Purpose |
+|---|---|---|
+| Your IP → controller | 22, 443 | SSH; AAP web UI (or SSH tunnel) |
+| Your IP → win1 | 3389 | RDP |
+| controller → node1 | 22 (SSH) | Linux automation, key-based, `sudo` for root |
+| controller → win1 | 5986 (WinRM HTTPS, NTLM) | Windows automation, no agent installed |
+| gateway → hub/metrics | 84xx (HTTPS) | Gateway routes UI/API calls to each component |
+| controller, hub → db | 5432 | PostgreSQL |
+| controller → node1/win1 | 80 | Validation fetches each status page |
+ 
+Security group rule between lab VMs: **All TCP, source = the security group itself**.
+Access from the internet is limited to your own IP.
+ 
+---
+ 
+## Repository layout
+ 
 ```
 aap-capstone/
-├── site.yml                  # runs everything: both baselines, then validation
 ├── linux_baseline.yml        # Playbook 1: RHEL 9 baseline     (hosts: linux)
 ├── windows_baseline.yml      # Playbook 2: Windows baseline    (hosts: windows)
-├── validate.yml              # Playbook 3: post-run checks     (changes nothing)
+├── validate.yml              # Playbook 3: post-run checks, two plays (linux, windows)
+├── site.yml                  # all three in order, for command-line use only (see note)
 ├── collections/
 │   └── requirements.yml      # ansible.posix, ansible.windows
 └── roles/
     ├── linux_baseline/
-    │   ├── defaults/main.yml # variables you can override
-    │   ├── tasks/main.yml    # packages, services, firewall, user, hardening, web page
+    │   ├── defaults/main.yml # variables (linux_baseline_*), override without editing tasks
+    │   ├── tasks/main.yml    # packages, services, firewall, group/user, hardening, pages
     │   ├── handlers/main.yml # restart httpd only when its config changes
     │   └── templates/        # motd.j2, index.html.j2 (Jinja2)
     └── windows_baseline/
-        ├── defaults/main.yml
-        ├── tasks/main.yml    # IIS, service, folder, local group, registry, web page
+        ├── defaults/main.yml # variables (windows_baseline_*)
+        ├── tasks/main.yml    # IIS, service, folder, local group, registry, page
         └── templates/        # index.html.j2
 ```
-
-| Playbook | Does | Shows |
+ 
+| Playbook | Does | Demonstrates |
 |---|---|---|
-| linux_baseline | Installs httpd/firewalld/chrony/vim, starts services, opens http, creates `automation` group + `labadmin` user, sets `ServerTokens Prod`, deploys MOTD + status page | Modules, loops, variables, templates, handlers, `become` |
-| windows_baseline | Installs IIS, sets W3SVC to automatic, creates `C:\Automation`, `Automation Operators` group, registry keys, status page | WinRM, `ansible.windows` modules, `register` + `when` |
-| validate | Asserts services, user, firewall, registry, folder; fetches each web page **from the controller** and checks for `BASELINE-APPLIED` | `assert`, `uri`, `service_facts`, `delegate_to` |
-
-## Set up in AAP (about 20 minutes)
-
-1. **Push this folder to a Git repo.** A public GitHub repo is simplest; for a
-   private repo, add a *Source Control* credential in AAP.
-2. **Project:** Automation Execution → Projects → Create
-   - Name `Capstone Baseline`, Source control type **Git**, URL = your repo
-   - Enable **Update revision on launch**
-   - Save. The sync should turn green; it also installs `collections/requirements.yml`.
-3. **Job templates:** Automation Execution → Templates → Create job template
-
-   | Name | Playbook | Inventory | Credential(s) |
-   |---|---|---|---|
-   | `01 - Linux Baseline` | linux_baseline.yml | AAP Lab | Linux SSH |
-   | `02 - Windows Baseline` | windows_baseline.yml | AAP Lab | Windows WinRM |
-   | `03 - Validate` | validate.yml | AAP Lab | Linux SSH **and** Windows WinRM |
-   | `00 - Full Run` (optional) | site.yml | AAP Lab | Linux SSH **and** Windows WinRM |
-
-   Tick **Prompt on launch** next to *Job type* on 01 and 02, so you can choose
-   **Check** mode (dry run) when you launch.
-4. **Optional, makes a strong demo:** Templates → Create workflow job template
-   `Baseline + Validate`: 01 and 02 in parallel, then 03 *on success* of both.
-
-## Run order and evidence (Content Day 1)
-
-| # | Run | What to screenshot |
+| linux_baseline | Installs httpd/firewalld/chrony/vim; starts + enables services; opens http in firewalld; creates `automation` group + `labadmin` user; sets `ServerTokens Prod`; deploys login banner + status page | Modules, loops, variables, facts, templates, handlers, `become` |
+| windows_baseline | Installs IIS; sets W3SVC to Automatic; creates `C:\Automation`, `Automation Operators` group, registry values under `HKLM:\SOFTWARE\AnsibleLab`; deploys status page | WinRM, `ansible.windows` modules, `register` + `when` (conditional reboot) |
+| validate | Asserts services, user, firewall, registry, folder; fetches each status page **from the controller** and checks for `BASELINE-APPLIED`. Changes nothing. | `assert`, `uri`, `service_facts`, `delegate_to` |
+ 
+Quality checks: passes `ansible-playbook --syntax-check` and `ansible-lint` (production profile).
+All tasks use fully qualified module names and describe end states, so reruns are idempotent.
+ 
+---
+ 
+## AAP configuration
+ 
+### Credentials (Automation Execution → Infrastructure → Credentials)
+ 
+| Name | Type | Details |
 |---|---|---|
-| 1 | 01 + 02 with Job type **Check** | Dry run: what *would* change, nothing applied |
-| 2 | 01 + 02 normally | Green job, `changed` > 0 in the recap |
-| 3 | 01 + 02 **again** | `changed=0`, which proves idempotency |
-| 4 | 03 Validate | Green job with every `assert` "ok" message |
-| 5 | Browser: `http://<node1>` and `http://<win1>` (via SSH tunnel or RDP) | The status page on each server |
-| 6 | Break something (`ssh node1 sudo systemctl stop httpd`), run 03 | Red job with fail_msg: *the failure is caught* |
-| 7 | Run 01 again, then 03 | Ansible repaired it and validation is green again |
-
-Steps 6 and 7 make a good troubleshooting story: drift is detected, then fixed automatically.
-
-## Validate before committing (optional, on the controller)
-
-```bash
-sudo dnf install -y ansible-lint git   # if available in your repos
-ansible-playbook site.yml --syntax-check -i localhost,
-ansible-lint
+| Linux SSH | Machine | User `ec2-user`, controller's private key (`~/.ssh/id_rsa`), privilege escalation `sudo` |
+| Windows WinRM | Machine | User `ansible` (local admin on win1), password |
+ 
+### Inventory: `AAP Lab`
+ 
+| Group | Group variables | Host | Host variables |
+|---|---|---|---|
+| linux | none (SSH is the default) | node1.lab.local | `ansible_host: 172.31.10.27` |
+| windows | `ansible_connection: winrm`<br>`ansible_port: 5986`<br>`ansible_winrm_transport: ntlm`<br>`ansible_winrm_server_cert_validation: ignore` | win1.lab.local | `ansible_host: 172.31.41.81` |
+ 
+Shared connection settings go on the group; anything specific to one machine (its IP)
+goes on the host. Host variables override group variables.
+ 
+### Project
+ 
+`Capstone Baseline`: Git, URL = this repo, **Update revision on launch** enabled.
+The sync also installs `collections/requirements.yml`.
+ 
+### Job templates
+ 
+A job template can hold only **one credential of each type**, and both credentials are
+type *Machine*. Validation is therefore split into two templates, using **Limit** to pick the play.
+ 
+| Name | Playbook | Credential | Limit |
+|---|---|---|---|
+| 01 - Linux Baseline | linux_baseline.yml | Linux SSH | — |
+| 02 - Windows Baseline | windows_baseline.yml | Windows WinRM | — |
+| 03a - Validate Linux | validate.yml | Linux SSH | `linux` |
+| 03b - Validate Windows | validate.yml | Windows WinRM | `windows` |
+ 
+All use inventory **AAP Lab**. On 01 and 02, tick **Prompt on launch** for *Job type*
+so you can choose **Check** (dry run) at launch.
+ 
+> **Note on site.yml:** it needs both credentials at once, so it can't run as a single AAP
+> job template. Use the workflow below instead. site.yml remains for command-line runs.
+ 
+### Workflow: `Baseline + Validate`
+ 
 ```
-
-## Troubleshooting quick reference
-
+            ┌─► 01 - Linux Baseline ───(on success)──► 03a - Validate Linux
+  Start ────┤
+            └─► 02 - Windows Baseline ─(on success)──► 03b - Validate Windows
+```
+ 
+Create via Templates → Create template → **Create workflow job template**, save,
+then open the **Visualizer** to add the nodes. Each job template keeps its own credential.
+ 
+---
+ 
+## Running it and what to capture
+ 
+| # | Action | Expected result | Screenshot |
+|---|---|---|---|
+| 1 | 01 + 02 with Job type **Check** | Shows what would change; nothing applied | Job output |
+| 2 | Launch workflow | All 4 nodes green; 01/02 `changed` > 0 | Workflow diagram + recaps |
+| 3 | Launch workflow again | 01/02 `changed=0` (idempotent) | Recaps |
+| 4 | Break: `ssh node1 sudo systemctl stop httpd`, run 03a | 03a fails: "One or more baseline services are not running" | Red job |
+| 5 | Run 01, then 03a | 01 `changed=1` (httpd restarted); 03a green | Both jobs |
+| 6 | View status pages | Hostname, OS, `BASELINE-APPLIED` | Browser |
+| 7 | Verbosity **3 (Debug)** on one run | Detailed connection/module output | Job output |
+ 
+**Viewing the status pages**
+- node1: `ssh -L 8080:172.31.10.27:80 controller`, keep the window open, browse `http://localhost:8080`.
+- win1: in an RDP session on win1, browse `http://localhost`.
+ 
+---
+ 
+## Starting and stopping the lab
+ 
+**Stop (end of each session):** EC2 → select all five → Instance state → **Stop** (never Terminate).
+Stopped VMs only bill for disks (~250 GB, roughly $20/month).
+ 
+**Start:**
+1. Select all five → Instance state → **Start**.
+2. The controller gets a **new public IP**: update `HostName` under `Host controller` in
+   `C:\Users\<you>\.ssh\config`. Private IPs, hostnames and the inventory don't change.
+3. Wait ~5 minutes for AAP's containers to start. A 502/503 or "no healthy upstream"
+   right after starting means it is still coming up.
+4. Web UI: `https://<controller public IP>`, or tunnel with
+   `ssh -L 8443:localhost:443 controller` and browse `https://localhost:8443`.
+ 
+**Backups:** AMIs of all five VMs (`aap-lab-verified-*`). Launch from these if anything breaks.
+ 
+---
+ 
+## Troubleshooting
+ 
 | Symptom | Likely cause / fix |
 |---|---|
+| "Cannot assign multiple credentials of the same type" | One Machine credential per template; use 03a/03b + workflow |
 | Project sync fails | Wrong repo URL, or private repo with no Source Control credential |
 | `couldn't resolve module ansible.posix.firewalld` | Collection not installed: check the Project sync log for requirements.yml |
-| node1 `Permission denied` / `Missing sudo password` | Linux SSH credential key incomplete, or privilege escalation not set to sudo |
+| node1 `Permission denied` / `Missing sudo password` | Linux SSH key pasted incompletely, or privilege escalation not `sudo` |
 | win1 tries SSH | win1 not in the `windows` group (group vars carry the WinRM settings) |
-| win1 `401` / `credentials were rejected` | Wrong password, or LocalAccountTokenFilterPolicy not set |
-| Validate `uri` step times out | Security group doesn't allow port 80 between the VMs |
-| Need more detail | Job template → Verbosity **3 (Debug)** and relaunch |
-
-Logs: job output in the controller UI (kept per job); `podman logs automation-controller-task`
-on the controller; Event Viewer → Windows Logs → Microsoft → Windows → WinRM on win1.
+| win1 `401` / credentials rejected | Wrong password, or `LocalAccountTokenFilterPolicy` not set to 1 on win1 |
+| win1 timeout | Security group or Windows Firewall blocking 5986 |
+| Validate `uri` step times out | Security group not allowing port 80 between the VMs |
+| 503 "no healthy upstream" in the UI | Gateway can't reach a component: AAP still starting, or a blocked port between VMs |
+| Need more detail | Job template → Verbosity **3 (Debug)**, relaunch |
+ 
+**Logs**
+- Job output: controller UI, kept per job (stored in PostgreSQL on db).
+- Platform services (controller VM): `podman ps`, then `podman logs <container-name>`.
+- Installer: `~/aap-install.log` on the controller.
+- Windows: Event Viewer → Applications and Services Logs → Microsoft → Windows → Windows Remote Management.
+ 
+---
+ 
+## Issues hit during the build (and fixes)
+ 
+| Issue | Cause | Fix |
+|---|---|---|
+| SSH `Permission denied` via jump host | `-i` key applies only to the final hop with `-J` | `~/.ssh/config` with `IdentityFile` + `ProxyJump` |
+| Controller couldn't SSH to other VMs | AWS key only on the laptop | Generated a controller key, added it to each VM's `authorized_keys` |
+| Installer: `[automationmetrics]` required | New mandatory metrics service in 2.7 | Added the group (on hub) and `automationmetrics_*` variables |
+| Installer hung on host-key prompts | Parallel "are you sure?" prompts for new `.lab.local` names | Pre-accepted host keys; cleared stale `~/.ansible/cp` sockets |
+| Installer: insufficient RAM | 2.7 requires 16 GB per platform VM | Upgraded the AWS plan; resized controller/hub/db to m7i-flex.xlarge |
+| Installer: 503 "no healthy upstream" | Security group blocked the component ports between VMs | Allowed All TCP within the lab security group; reran installer |
+ 
