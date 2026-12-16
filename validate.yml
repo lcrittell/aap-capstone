@@ -2,29 +2,43 @@
 # Playbook 3: Post-run validation
 # Proves each baseline did what it was meant to. Any failed check fails the job,
 # so a green job means every check below passed. This playbook changes nothing.
+#
+# Lookups: instead of hard-coding the expected values, each play reads them from
+# the role's defaults file with lookup('ansible.builtin.file', ...). Lookups run
+# on the controller, not on the managed node. If someone changes a role default
+# (for example, the baseline version), validation checks the new value automatically.
 
 - name: Validate the RHEL baseline
   hosts: linux
   become: true
   gather_facts: false
+  vars:
+    expected: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/roles/linux_baseline/defaults/main.yml') | from_yaml }}"
 
   tasks:
+    - name: Show the expected values read by the lookup
+      ansible.builtin.debug:
+        msg: >-
+          Expecting baseline {{ expected.linux_baseline_version }},
+          services {{ expected.linux_baseline_services | join(', ') }},
+          user {{ expected.linux_baseline_user }}
+
     - name: Collect service states
       ansible.builtin.service_facts:
 
-    - name: Check that the baseline services are running
+    - name: Check that each baseline service is running
       ansible.builtin.assert:
         that:
-          - ansible_facts.services['httpd.service'].state == 'running'
-          - ansible_facts.services['firewalld.service'].state == 'running'
-          - ansible_facts.services['chronyd.service'].state == 'running'
-        success_msg: "httpd, firewalld and chronyd are running"
-        fail_msg: "One or more baseline services are not running"
+          - (item ~ '.service') in ansible_facts.services
+          - ansible_facts.services[item ~ '.service'].state == 'running'
+        success_msg: "{{ item }} is running"
+        fail_msg: "One or more baseline services are not running ({{ item }})"
+      loop: "{{ expected.linux_baseline_services }}"
 
     - name: Look up the lab admin user
       ansible.builtin.getent:
         database: passwd
-        key: labadmin
+        key: "{{ expected.linux_baseline_user }}"
 
     - name: Check that http is open in the firewall
       ansible.builtin.command: firewall-cmd --list-services
@@ -46,17 +60,28 @@
       become: false
       register: linux_page
 
-    - name: Check the page shows the baseline marker
+    - name: Check the page shows the baseline marker and version
       ansible.builtin.assert:
-        that: "'BASELINE-APPLIED' in linux_page.content"
-        success_msg: "Web page served over the network with the baseline marker"
-        fail_msg: "Web page did not contain the baseline marker"
+        that:
+          - "'BASELINE-APPLIED' in linux_page.content"
+          - "('Baseline version: ' ~ expected.linux_baseline_version) in linux_page.content"
+        success_msg: "Web page served over the network, baseline {{ expected.linux_baseline_version }}"
+        fail_msg: "Web page is missing the baseline marker or shows the wrong version"
 
 - name: Validate the Windows baseline
   hosts: windows
   gather_facts: false
+  vars:
+    expected: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/roles/windows_baseline/defaults/main.yml') | from_yaml }}"
 
   tasks:
+    - name: Show the expected values read by the lookup
+      ansible.builtin.debug:
+        msg: >-
+          Expecting baseline {{ expected.windows_baseline_version }},
+          folder {{ expected.windows_baseline_folder }},
+          registry key {{ expected.windows_baseline_reg_key }}
+
     - name: Get the IIS service state
       ansible.windows.win_service_info:
         name: W3SVC
@@ -65,35 +90,47 @@
     - name: Check that IIS is running and set to start automatically
       ansible.builtin.assert:
         that:
+          - iis_service.services | length == 1
           - iis_service.services[0].state == 'started'
           - iis_service.services[0].start_mode == 'auto'
         success_msg: "IIS (W3SVC) is running and set to Automatic"
-        fail_msg: "IIS is not running or not set to Automatic"
+        fail_msg: "IIS is not installed, not running, or not set to Automatic"
 
-    - name: Read the baseline registry value
+    - name: Read the baseline version from the registry
       ansible.windows.win_reg_stat:
-        path: HKLM:\SOFTWARE\AnsibleLab
+        path: "{{ expected.windows_baseline_reg_key }}"
         name: BaselineVersion
-      register: reg_value
+      register: reg_version
 
-    - name: Check the registry value exists
+    - name: Read the last run status from the registry
+      ansible.windows.win_reg_stat:
+        path: "{{ expected.windows_baseline_reg_key }}"
+        name: LastRunStatus
+      register: reg_status
+
+    - name: Check the registry values
       ansible.builtin.assert:
         that:
-          - reg_value.exists
-          - reg_value.value == '1.0'
-        success_msg: "Registry BaselineVersion = {{ reg_value.value | default('missing') }}"
-        fail_msg: "Baseline registry value missing or wrong"
+          - reg_version.exists
+          - reg_version.value == expected.windows_baseline_version
+          - reg_status.exists
+          - reg_status.value == 'SUCCESS'
+        success_msg: "Registry: BaselineVersion = {{ reg_version.value }}, LastRunStatus = {{ reg_status.value }}"
+        fail_msg: >-
+          Registry check failed: BaselineVersion = {{ reg_version.value | default('missing') }}
+          (expected {{ expected.windows_baseline_version }}),
+          LastRunStatus = {{ reg_status.value | default('missing') }}
 
     - name: Check the automation folder exists
       ansible.windows.win_stat:
-        path: 'C:\Automation'
+        path: "{{ expected.windows_baseline_folder }}"
       register: auto_folder
 
     - name: Assert the folder exists
       ansible.builtin.assert:
         that: auto_folder.stat.exists and auto_folder.stat.isdir
-        success_msg: "C:\\Automation exists"
-        fail_msg: "C:\\Automation is missing"
+        success_msg: "{{ expected.windows_baseline_folder }} exists"
+        fail_msg: "{{ expected.windows_baseline_folder }} is missing"
 
     - name: Request the status page across the network (from the controller)
       ansible.builtin.uri:
@@ -103,8 +140,10 @@
       delegate_to: localhost
       register: win_page
 
-    - name: Check the page shows the baseline marker
+    - name: Check the page shows the baseline marker and version
       ansible.builtin.assert:
-        that: "'BASELINE-APPLIED' in win_page.content"
-        success_msg: "IIS page served over the network with the baseline marker"
-        fail_msg: "IIS page did not contain the baseline marker"
+        that:
+          - "'BASELINE-APPLIED' in win_page.content"
+          - "('Baseline version: ' ~ expected.windows_baseline_version) in win_page.content"
+        success_msg: "IIS page served over the network, baseline {{ expected.windows_baseline_version }}"
+        fail_msg: "IIS page is missing the baseline marker or shows the wrong version"

@@ -2,21 +2,50 @@
 # Windows modules (ansible.windows.*) run PowerShell on the node over WinRM.
 # No agent is installed on the server.
 
-- name: Install IIS and its management console
-  ansible.windows.win_feature:
-    name: "{{ windows_baseline_features }}"
-    state: present
-  register: windows_baseline_iis_install
+# ---------------------------------------------------------------------------
+# Error handling: block / rescue / always
+#   block  - the IIS steps. If any of them fails, Ansible jumps to rescue.
+#   rescue - records the failure on the server, then stops the job with a
+#            clear message naming the step that failed.
+#   always - runs whether the block succeeded or failed.
+# ---------------------------------------------------------------------------
+- name: Install and start IIS (with error handling)
+  block:
+    - name: Install IIS and its management console
+      ansible.windows.win_feature:
+        name: "{{ windows_baseline_features }}"
+        state: present
+      register: windows_baseline_iis_install
 
-- name: Reboot if the feature install requires it
-  ansible.windows.win_reboot:
-  when: windows_baseline_iis_install.reboot_required
+    - name: Reboot if the feature install requires it
+      ansible.windows.win_reboot:
+      when: windows_baseline_iis_install.reboot_required
 
-- name: Make sure the IIS service is running and starts automatically
-  ansible.windows.win_service:
-    name: W3SVC
-    start_mode: auto
-    state: started
+    - name: Make sure the IIS service is running and starts automatically
+      ansible.windows.win_service:
+        name: W3SVC
+        start_mode: auto
+        state: started
+
+  rescue:
+    - name: Record the failure in the registry
+      ansible.windows.win_regedit:
+        path: "{{ windows_baseline_reg_key }}"
+        name: LastRunStatus
+        data: "FAILED at: {{ ansible_failed_task.name }}"
+        type: string
+
+    - name: Stop the job with a clear error message
+      ansible.builtin.fail:
+        msg: >-
+          IIS setup failed at step '{{ ansible_failed_task.name }}'.
+          Reason: {{ ansible_failed_result.msg | default('see the task output above') }}
+          The failure was recorded in {{ windows_baseline_reg_key }}\LastRunStatus.
+
+  always:
+    - name: Report that the IIS section has finished
+      ansible.builtin.debug:
+        msg: "IIS section finished on {{ inventory_hostname }} (this runs on success and on failure)"
 
 - name: Create the automation working folder
   ansible.windows.win_file:
@@ -47,3 +76,12 @@
   ansible.windows.win_template:
     src: index.html.j2
     dest: 'C:\inetpub\wwwroot\index.html'
+
+# Reached only if everything above succeeded. A rerun after a fix overwrites
+# any earlier "FAILED at" value.
+- name: Record a successful run in the registry
+  ansible.windows.win_regedit:
+    path: "{{ windows_baseline_reg_key }}"
+    name: LastRunStatus
+    data: SUCCESS
+    type: string
